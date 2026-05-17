@@ -1,0 +1,132 @@
+const http  = require('http');
+const https = require('https');
+const fs    = require('fs');
+const path  = require('path');
+
+// Load .env without requiring the dotenv package
+const envPath = path.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  fs.readFileSync(envPath, 'utf8').split('\n').forEach(line => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) return;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) return;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+    if (key && !(key in process.env)) process.env[key] = val;
+  });
+}
+
+const PORT      = 3000;
+const MAX_BODY  = 2 * 1024 * 1024; // 2 MB
+const BASE_DIR  = path.resolve(__dirname);
+
+const MIME = {
+  '.html': 'text/html',
+  '.js':   'text/javascript',
+  '.css':  'text/css',
+  '.pdf':  'application/pdf',
+  '.ico':  'image/x-icon',
+};
+
+// In-memory rate limiter (mirrors api/analyze.js)
+const RATE_LIMIT_MAX = 2;
+const RATE_WINDOW_MS = 60 * 60 * 1000;
+const ipHits = new Map();
+
+function isRateLimited(ip) {
+  const now = Date.now();
+  let entry = ipHits.get(ip);
+  if (!entry || now > entry.resetAt) {
+    entry = { count: 0, resetAt: now + RATE_WINDOW_MS };
+  }
+  entry.count++;
+  ipHits.set(ip, entry);
+  return entry.count > RATE_LIMIT_MAX;
+}
+
+const server = http.createServer((req, res) => {
+  // ── Proxy: POST /api/analyze → Anthropic ─────────────────────────────────
+  if (req.method === 'POST' && req.url === '/api/analyze') {
+    const ip = req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(ip)) {
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        error: 'Rate limit exceeded. You can analyze up to 2 resumes per hour. Please try again later.',
+      }));
+    }
+
+    let body = '';
+    let tooLarge = false;
+
+    req.on('data', chunk => {
+      if (tooLarge) return;
+      body += chunk;
+      if (body.length > MAX_BODY) {
+        tooLarge = true;
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Request body too large.' }));
+      }
+    });
+
+    req.on('end', () => {
+      if (tooLarge) return;
+
+      const apiKey = process.env.ANTHROPIC_API_KEY || req.headers['x-api-key'];
+      if (!apiKey) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'No API key. Set ANTHROPIC_API_KEY env var.' }));
+      }
+
+      const options = {
+        hostname: 'api.anthropic.com',
+        path:     '/v1/messages',
+        method:   'POST',
+        headers: {
+          'x-api-key':          apiKey,
+          'anthropic-version':  '2023-06-01',
+          'content-type':       'application/json',
+          'content-length':     Buffer.byteLength(body),
+        },
+      };
+
+      const proxy = https.request(options, (apiRes) => {
+        res.writeHead(apiRes.statusCode, { 'Content-Type': 'application/json' });
+        apiRes.pipe(res);
+      });
+
+      proxy.on('error', (err) => {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      });
+
+      proxy.write(body);
+      proxy.end();
+    });
+    return;
+  }
+
+  // ── Static file server ────────────────────────────────────────────────────
+  let urlPath = req.url === '/' ? '/index.html' : req.url;
+  const safePath = path.resolve(path.join(BASE_DIR, urlPath));
+
+  // Prevent path traversal outside the project directory
+  if (!safePath.startsWith(BASE_DIR + path.sep) && safePath !== BASE_DIR) {
+    res.writeHead(403);
+    return res.end('Forbidden');
+  }
+
+  fs.readFile(safePath, (err, data) => {
+    if (err) {
+      res.writeHead(404);
+      return res.end('Not found');
+    }
+    const ext = path.extname(safePath);
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'text/plain' });
+    res.end(data);
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`\n  PM Resume Analyzer running at http://localhost:${PORT}\n`);
+});

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>API Key Test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 500px; margin: 60px auto; padding: 0 20px; background: #fafaf9; }
+    h2 { font-size: 1rem; font-weight: 600; margin-bottom: 16px; }
+    input { width: 100%; box-sizing: border-box; border: 1px solid #d1d5db; border-radius: 8px; padding: 10px 12px; font-size: 0.875rem; margin-bottom: 10px; }
+    button { width: 100%; background: #18181b; color: white; border: none; border-radius: 8px; padding: 10px; font-size: 0.875rem; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #result { margin-top: 16px; padding: 12px; border-radius: 8px; font-size: 0.8125rem; display: none; }
+    .ok  { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
+    .err { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+  </style>
+</head>
+<body>
+  <h2>API Key Test</h2>
+  <input id="key" type="password" placeholder="sk-ant-api03-…" />
+  <button id="btn" onclick="test()">Test Key</button>
+  <div id="result"></div>
+
+  <script>
+    async function test() {
+      const key = document.getElementById('key').value.trim();
+      const btn = document.getElementById('btn');
+      const result = document.getElementById('result');
+
+      if (!key) { show('err', 'Please paste your API key.'); return; }
+
+      btn.disabled = true;
+      btn.textContent = 'Testing…';
+      result.style.display = 'none';
+
+      try {
+        const res = await fetch('/api/analyze', {
+          method: 'POST',
+          headers: { 'x-api-key': key, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: 'claude-haiku-4-5-20251001',
+            max_tokens: 20,
+            messages: [{ role: 'user', content: 'Say "OK" only.' }]
+          })
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+          const msg = data.error?.message || JSON.stringify(data);
+          show('err', `Error ${res.status}: ${msg}`);
+        } else {
+          show('ok', `✅ Key works! Response: "${data.content[0]?.text}"`);
+        }
+      } catch (e) {
+        show('err', `Network error: ${e.message} — is the server running? (node server.js)`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Test Key';
+      }
+    }
+
+    function show(type, msg) {
+      const el = document.getElementById('result');
+      el.className = type;
+      el.textContent = msg;
+      el.style.display = 'block';
+    }
+  </script>
+</body>
+</html>
