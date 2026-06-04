@@ -45,6 +45,42 @@ function isRateLimited(ip) {
   return entry.count > RATE_LIMIT_MAX;
 }
 
+function buildAnthropicRequest(resumeText, targetRole) {
+  const prompt = `You are an expert PM resume reviewer and recruiter specializing in AI/ML product roles.
+
+Analyze this resume for a ${targetRole} position.
+
+Resume:
+${resumeText}
+
+Provide detailed feedback in this exact structure:
+
+## Overall Score: X/10
+
+## Strengths (3-4 points)
+- [Specific strength with example from resume]
+- [Specific strength with example from resume]
+- [Specific strength with example from resume]
+
+## Missing for ${targetRole} Roles (3-4 points)
+- [Specific gap - be concrete about what's missing]
+- [Specific gap - be concrete about what's missing]
+- [Specific gap - be concrete about what's missing]
+
+## Quick Wins (3 actionable improvements)
+1. [Specific, actionable change they can make today]
+2. [Specific, actionable change they can make today]
+3. [Specific, actionable change they can make today]
+
+## ATS Keywords to Add`;
+
+  return {
+    model:      'claude-sonnet-4-6',
+    max_tokens: 1500,
+    messages:   [{ role: 'user', content: prompt }],
+  };
+}
+
 const server = http.createServer((req, res) => {
   // ── Proxy: POST /api/analyze → Anthropic ─────────────────────────────────
   if (req.method === 'POST' && req.url === '/api/analyze') {
@@ -72,11 +108,23 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       if (tooLarge) return;
 
-      const apiKey = process.env.ANTHROPIC_API_KEY || req.headers['x-api-key'];
+      const apiKey = process.env.ANTHROPIC_API_KEY;
       if (!apiKey) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ error: 'No API key. Set ANTHROPIC_API_KEY env var.' }));
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Service unavailable. Please try again later.' }));
       }
+
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Invalid request body.' }));
+      }
+
+      const resumeText = (typeof parsed.resumeText === 'string' ? parsed.resumeText : '').slice(0, 6000);
+      const targetRole = typeof parsed.targetRole === 'string' ? parsed.targetRole : 'PM';
+      const anthropicBody = JSON.stringify(buildAnthropicRequest(resumeText, targetRole));
 
       const options = {
         hostname: 'api.anthropic.com',
@@ -86,7 +134,7 @@ const server = http.createServer((req, res) => {
           'x-api-key':          apiKey,
           'anthropic-version':  '2023-06-01',
           'content-type':       'application/json',
-          'content-length':     Buffer.byteLength(body),
+          'content-length':     Buffer.byteLength(anthropicBody),
         },
       };
 
@@ -95,12 +143,12 @@ const server = http.createServer((req, res) => {
         apiRes.pipe(res);
       });
 
-      proxy.on('error', (err) => {
+      proxy.on('error', () => {
         res.writeHead(502, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: err.message }));
+        res.end(JSON.stringify({ error: 'Unable to reach the AI service. Please try again.' }));
       });
 
-      proxy.write(body);
+      proxy.write(anthropicBody);
       proxy.end();
     });
     return;

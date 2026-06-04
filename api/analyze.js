@@ -1,5 +1,41 @@
 const https = require('https');
 
+function buildAnthropicRequest(resumeText, targetRole) {
+  const prompt = `You are an expert PM resume reviewer and recruiter specializing in AI/ML product roles.
+
+Analyze this resume for a ${targetRole} position.
+
+Resume:
+${resumeText}
+
+Provide detailed feedback in this exact structure:
+
+## Overall Score: X/10
+
+## Strengths (3-4 points)
+- [Specific strength with example from resume]
+- [Specific strength with example from resume]
+- [Specific strength with example from resume]
+
+## Missing for ${targetRole} Roles (3-4 points)
+- [Specific gap - be concrete about what's missing]
+- [Specific gap - be concrete about what's missing]
+- [Specific gap - be concrete about what's missing]
+
+## Quick Wins (3 actionable improvements)
+1. [Specific, actionable change they can make today]
+2. [Specific, actionable change they can make today]
+3. [Specific, actionable change they can make today]
+
+## ATS Keywords to Add`;
+
+  return {
+    model:      'claude-sonnet-4-6',
+    max_tokens: 1500,
+    messages:   [{ role: 'user', content: prompt }],
+  };
+}
+
 // In-memory rate limiter.
 // NOTE: Vercel may spin up multiple function instances — this limit applies
 // per-instance, not globally. Sufficient for MVP; swap ipHits for a KV store
@@ -35,12 +71,14 @@ module.exports = (req, res) => {
     });
   }
 
-  const apiKey = process.env.ANTHROPIC_API_KEY || req.headers['x-api-key'];
+  const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
-    return res.status(400).json({ error: 'No API key. Set ANTHROPIC_API_KEY in Vercel env vars.' });
+    return res.status(503).json({ error: 'Service unavailable. Please try again later.' });
   }
 
-  const body = JSON.stringify(req.body);
+  const resumeText = (typeof req.body?.resumeText === 'string' ? req.body.resumeText : '').slice(0, 6000);
+  const targetRole = typeof req.body?.targetRole === 'string' ? req.body.targetRole : 'PM';
+  const body = JSON.stringify(buildAnthropicRequest(resumeText, targetRole));
 
   const options = {
     hostname: 'api.anthropic.com',
@@ -66,8 +104,8 @@ module.exports = (req, res) => {
     });
   });
 
-  proxy.on('error', (err) => {
-    res.status(502).json({ error: err.message });
+  proxy.on('error', () => {
+    res.status(502).json({ error: 'Unable to reach the AI service. Please try again.' });
   });
 
   proxy.write(body);
