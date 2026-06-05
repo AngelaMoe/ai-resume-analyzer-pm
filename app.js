@@ -236,20 +236,10 @@ function stopLoadingAnimation() {
 
 // ── analyzeResume — main API call ─────────────────────────────────────────────
 async function analyzeResume(resumeText, targetRole) {
-  const apiKey = apiKeyInput.value.trim();
-  const prompt = buildPrompt(resumeText, targetRole);
-
   const response = await fetch('/api/analyze', {
     method: 'POST',
-    headers: {
-      'x-api-key':    apiKey,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      model:      'claude-sonnet-4-6',
-      max_tokens: 1500,
-      messages:   [{ role: 'user', content: prompt }],
-    }),
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ resumeText, targetRole }),
   });
 
   if (!response.ok) {
